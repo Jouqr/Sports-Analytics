@@ -1,0 +1,40 @@
+#!/bin/bash
+# Mac version of download.bat. The first run also sets up Python packages.
+cd "$(dirname "$0")" || exit 1
+
+finish() {
+    echo
+    read -r -p "Press Return to close. "
+    exit "$1"
+}
+
+if ! .venv-mac/bin/python -c "import numpy, pandas, sklearn, pyarrow, requests, openpyxl, xlrd" 2>/dev/null; then
+    echo "First run on this Mac: installing the free Python packages..."
+    python=""
+    for name in python3.13 python3.12 python3.11 python3; do
+        if "$name" -c "import sys; sys.exit(sys.version_info < (3, 11))" 2>/dev/null; then
+            python="$name"
+            break
+        fi
+    done
+    if [ -z "$python" ]; then
+        echo "Python 3.11 or newer is needed. Install it free from https://www.python.org/downloads/ and try again."
+        finish 1
+    fi
+    if ! "$python" -m venv .venv-mac || ! .venv-mac/bin/python -m pip install -r requirements.txt; then
+        echo
+        echo "The setup did not finish. The reason is shown above."
+        finish 1
+    fi
+fi
+
+echo "Downloading the latest free sports data. Files from the last six hours are skipped..."
+echo
+if .venv-mac/bin/python -W ignore -m sports_ai download; then
+    echo
+    echo "Finished. The data is saved in data/raw"
+    finish 0
+fi
+echo
+echo "The download did not finish. The reason is shown above."
+finish 1
