@@ -1,0 +1,64 @@
+{
+  "experiment": "EXP-004",
+  "segments": {
+    "soccer": [
+      "1x2",
+      "total",
+      "handicap"
+    ],
+    "tennis": [
+      "moneyline"
+    ],
+    "nfl": [
+      "moneyline",
+      "handicap",
+      "total"
+    ]
+  },
+  "models": [
+    "market",
+    "recalibrated",
+    "logistic",
+    "recent",
+    "boosted",
+    "residual",
+    "stacked"
+  ],
+  "tracks": {
+    "single": "One bookmaker: bet365 (NFL: the single recorded price)",
+    "multi": "Best of the named bookmakers and Betfair exchange after 5% commission",
+    "best": "Best price recorded anywhere (upper bound, needs an account everywhere)"
+  },
+  "first_prediction": "2015Q1",
+  "first_selection": "2018-01",
+  "model_refit": "quarterly",
+  "rule_update": "monthly",
+  "odds_caps": [
+    3.0,
+    6.0,
+    15.0
+  ],
+  "ev_thresholds": [
+    0.0,
+    0.01,
+    0.02,
+    0.03,
+    0.05,
+    0.08
+  ],
+  "min_prior_selections": 150,
+  "half_lives_months": [
+    12,
+    36,
+    1200
+  ],
+  "min_t": [
+    0.0,
+    1.0,
+    2.0
+  ],
+  "stake": "one unit, one selection per event and market",
+  "result": "profit per half-year of the path the engine chose itself from earlier results only",
+  "target": "at least +250u in every half-year; a single good half-year does not count as reaching it",
+  "already_seen": "2026 was scored in EXP-003, so it is not an independent test here. Only future paper results are."
+}

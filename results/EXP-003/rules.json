@@ -1,0 +1,92 @@
+{
+  "nba:moneyline|single": null,
+  "nba:moneyline|best": null,
+  "ncaa:moneyline|single": {
+    "model": "market",
+    "cap": 3.0,
+    "threshold": 0.0,
+    "prior_n": 280,
+    "prior_profit": 24.609999999999992,
+    "prior_t": 1.2458872630822881
+  },
+  "ncaa:moneyline|best": {
+    "model": "market",
+    "cap": 3.0,
+    "threshold": 0.02,
+    "prior_n": 259,
+    "prior_profit": 45.21999999999999,
+    "prior_t": 2.653191993801888
+  },
+  "nfl:handicap|single": null,
+  "nfl:handicap|best": null,
+  "nfl:moneyline|single": {
+    "model": "logistic",
+    "cap": 3.0,
+    "threshold": 0.02,
+    "prior_n": 523,
+    "prior_profit": 44.70853372561515,
+    "prior_t": 1.7703518461581602
+  },
+  "nfl:moneyline|best": null,
+  "nfl:total|single": null,
+  "nfl:total|best": null,
+  "nhl:1x2|single": null,
+  "nhl:1x2|best": null,
+  "soccer:1x2|single": {
+    "model": "ensemble",
+    "cap": 6.0,
+    "threshold": 0.02,
+    "prior_n": 7489,
+    "prior_profit": 237.23000000000002,
+    "prior_t": 1.7253565672017548
+  },
+  "soccer:1x2|best": {
+    "model": "logistic",
+    "cap": 6.0,
+    "threshold": 0.01,
+    "prior_n": 50049,
+    "prior_profit": 1835.19,
+    "prior_t": 6.0641483697510905
+  },
+  "soccer:handicap|single": {
+    "model": "ensemble",
+    "cap": 6.0,
+    "threshold": 0.03,
+    "prior_n": 1417,
+    "prior_profit": 71.47499999999997,
+    "prior_t": 2.1286529168749726
+  },
+  "soccer:handicap|best": {
+    "model": "market",
+    "cap": 3.0,
+    "threshold": 0.03,
+    "prior_n": 764,
+    "prior_profit": 84.59,
+    "prior_t": 3.224258277230927
+  },
+  "soccer:total|single": null,
+  "soccer:total|best": {
+    "model": "logistic",
+    "cap": 6.0,
+    "threshold": 0.03,
+    "prior_n": 4575,
+    "prior_profit": 217.52999999999997,
+    "prior_t": 3.335311421023268
+  },
+  "tennis:moneyline|single": {
+    "model": "ensemble",
+    "cap": 3.0,
+    "threshold": 0.01,
+    "prior_n": 4540,
+    "prior_profit": 274.41,
+    "prior_t": 4.186527201711805
+  },
+  "tennis:moneyline|best": {
+    "model": "ensemble",
+    "cap": 3.0,
+    "threshold": 0.03,
+    "prior_n": 13633,
+    "prior_profit": 911.02,
+    "prior_t": 7.914324484267368
+  }
+}
