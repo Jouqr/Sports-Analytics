@@ -12,19 +12,24 @@ engine uses averaged +13.65u per half-year at a single bookmaker's price and los
 2026. Tennis made +214.05u of its +245.68u total but has no free upcoming prices, so the paper engine cannot select it.
 The football and NFL markets it does cover made about +32u in total over the nine years.
 
-## Setup
+## Running it
 
-macOS (Python 3.11 or newer): double-click `run.command` or `download.command`. The first run installs the packages
-into `.venv-mac`. If macOS blocks the file, run `bash run.command` in Terminal from this folder.
+Install Python 3.11 or newer first. The first run installs the packages.
 
-Windows:
+- macOS: open Terminal in this folder and type `bash start.sh`.
+- Windows: double-click `start.bat`, or type `bash start.sh` in Git Bash.
 
-```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-```
+Both show the same menu. To skip it, add a word, for example `bash start.sh run` or `start.bat run`.
 
-Then double-click `run.bat` or `download.bat`.
+| Menu | Word | What it does |
+|---|---|---|
+| 1 | `run` | Updates data, settles picks, learns and looks for new picks. Use this one day to day |
+| 2 | `download` | Downloads all the free data |
+| 3 | `trial` | Repeats the whole EXP-004 trial. Slow, and replaces the files in `results/EXP-004` |
+| 4 | `rescore` | Rebuilds the EXP-004 report from the last full trial on this computer |
+| 5 | `test` | Runs the tests |
+
+Shortcuts for 1 and 2: `run.command` and `download.command` on macOS, `run.bat` and `download.bat` on Windows.
 
 This project is isolated. It does not read or write `~/sports-analytics` or its databases.
 
