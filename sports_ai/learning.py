@@ -5,9 +5,11 @@ Three things are relearned as results arrive:
   2. a stacked blend, trained only on the models' own earlier out-of-sample predictions;
   3. the betting rule for each market, and the learning settings that choose it, updated every month.
 """
+import hashlib
 import json
 import time
 
+import joblib
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
@@ -54,6 +56,7 @@ def designs_for(objectives):
 
 
 DESIGNS = designs_for(("reliability",))
+LIVE_TRIAL = "T2 total profit"  # chosen after seeing all four trials, so its past results flatter it
 CONFIGS = [(m, c, t) for m in MODELS for c in C.ODDS_CAPS for t in C.EV_THRESHOLDS]
 
 PROTOCOL = dict(
@@ -136,19 +139,23 @@ def prepare(df):
     return df.sort_values(["date", "ek", "sel"], kind="stable").reset_index(drop=True)
 
 
-def replay(df, first=FIRST_QUARTER):
+def predict_rows(models, test, past):
+    probs = predict(models, test)
+    probs["stacked"] = stack(past, test, probs)
+    return pd.concat([test[COLUMNS], probs.add_prefix("p_")], axis=1)
+
+
+def replay(df, first=FIRST_QUARTER, last=None, done=()):
     """Out-of-sample predictions for one market. Each quarter sees only games dated before it began."""
     quarter = df["date"].dt.to_period("Q")
-    done = []
-    for q in pd.period_range(first, quarter.max(), freq="Q"):
+    done = list(done)
+    for q in pd.period_range(first, last or quarter.max(), freq="Q"):
         test = df[quarter == q]
         train = df[(df["date"] < q.start_time) & df["weight"].notna()]
         if test.empty or len(train) < C.MIN_TRAIN_ROWS:
             continue
-        probs = predict(fit(train), test)
         past = pd.concat(done[-STACK_QUARTERS:]) if done else pd.DataFrame()
-        probs["stacked"] = stack(past, test, probs)
-        done.append(pd.concat([test[COLUMNS], probs.add_prefix("p_")], axis=1))
+        done.append(predict_rows(fit(train), test, past))
     return pd.concat(done).reset_index(drop=True)
 
 
@@ -245,9 +252,12 @@ def evaluate(preds=None):
         preds = {s: p.reset_index(drop=True) for s, p in saved.groupby("segment")}
     last = max(p["date"].max() for p in preds.values())
     months = pd.period_range(FIRST_QUARTER[:4] + "-01", last, freq="M")
-    bets, paths, designs = [], [], []
+    bets, paths, designs, ceiling = [], [], [], []
     for track in TRACKS:
         tables = {s: tabulate(p, track, months) for s, p in preds.items()}
+        if track == "single":
+            save_seed(preds, tables, months)
+        ceiling.append(hindsight(tables, months).assign(track=track))
         for name, objectives in TRIALS.items():
             options = designs_for(objectives)
             path, earned = learn(tables, months, options)
@@ -271,8 +281,159 @@ def evaluate(preds=None):
     pd.concat(designs).to_csv(OUT / "designs.csv", index=False)
     keep = ["trial", "track", "segment", "period", "eid", "league", "date", "home", "away", "market", "sel", "line", "price", "p",
             "ev", "q_avg", "win", "weight", "pnl", "clv", "model", "cap", "threshold"]
-    bets[keep].to_csv(OUT / "selections.csv", index=False)
-    for track, b in bets.groupby("track"):
-        print(f"\n{track}")
-        print(b.pivot_table(index="period", columns="trial", values="pnl", aggfunc=["size", "sum"]).round(1).to_string())
-    print(bets.groupby(["track", "trial"])["pnl"].agg(["size", "sum", "mean"]).round(4).to_string())
+    bets[keep].to_parquet(OUT / "selections.parquet", index=False)
+    pd.concat(ceiling).to_csv(OUT / "hindsight.csv", index=False)
+    report()
+
+
+def hindsight(tables, months):
+    """Profit if the best fixed rule per market had been known in advance. Impossible in practice; an upper bound."""
+    start = months.get_loc(pd.Period(FIRST_MONTH, "M"))
+    label = np.array([f"{p.year}H{1 if p.month <= 6 else 2}" for p in months[start:]])
+    rows = []
+    profit = {s: t[1][:, start:] for s, t in tables.items()}
+    fixed = sum(p[p.sum(axis=1).argmax()] for p in profit.values())
+    for h in np.unique(label):
+        each = sum(max(p[:, label == h].sum(axis=1).max(), 0.0) for p in profit.values())
+        rows.append(dict(period=h, best_fixed_rules=fixed[label == h].sum(), best_rules_for_that_half=each))
+    return pd.DataFrame(rows)
+
+
+# ---------------------------------------------------------------- live use
+
+def live_segments(sports=("soccer", "nfl")):
+    return [f"{s}:{m}" for s in sports for m in SEGMENTS.get(s, ())]
+
+
+def save_seed(preds, tables, months):
+    """What the paper engine needs to carry on learning without repeating the whole replay."""
+    segments = [s for s in live_segments() if s in preds]
+    if not segments:
+        return
+    last = max(preds[s]["date"].max() for s in segments).to_period("Q") - 1  # the final quarter may be incomplete
+    recent = []
+    for s in segments:
+        q = preds[s]["date"].dt.to_period("Q")
+        used = np.unique(q[q <= last])[-STACK_QUARTERS:]  # NFL has no games in some quarters
+        recent.append(preds[s][q.isin(used)].assign(segment=s))
+    pd.concat(recent).to_parquet(OUT / "seed.parquet", index=False)
+    n = months.get_loc(last.asfreq("M", "end")) + 1
+    np.savez_compressed(OUT / "tables.npz", **{s: tables[s][:, :, :n] for s in segments})
+
+
+def quarter_models(segment, quarter, train):
+    path = C.STATE / "learning" / f"{segment.replace(':', '-')}.joblib"
+    if path.exists():
+        saved = joblib.load(path)
+        if saved["quarter"] == str(quarter):
+            return saved["models"]
+    models = fit(train)
+    joblib.dump({"quarter": str(quarter), "models": models}, path)
+    return models
+
+
+def add_late_results(known, df):
+    """Fill in results that arrived after a quarter was saved. Its predictions stay as they were made."""
+    late = known[["eid", "sel"]].merge(df[["eid", "sel", "win", "weight", "q_close"]], on=["eid", "sel"], how="left")
+    late.index = known.index
+    known = known.copy()
+    for col in ("win", "weight", "q_close"):
+        known[col] = known[col].fillna(late[col])
+    return known
+
+
+def live(frames, today, track="single"):
+    """Learn from every settled result so far. Returns (version, rules by segment, predictions by segment)."""
+    folder = C.STATE / "learning"
+    folder.mkdir(parents=True, exist_ok=True)
+    quarter, month = pd.Timestamp(today).to_period("Q"), pd.Timestamp(today).to_period("M")
+    months = pd.period_range(FIRST_QUARTER[:4] + "-01", month, freq="M")
+    seed, base = pd.read_parquet(OUT / "seed.parquet"), np.load(OUT / "tables.npz")
+    tables, preds = {}, {}
+    for segment in live_segments(frames):
+        sport, market = segment.split(":")
+        df = prepare(frames[sport][frames[sport]["market"] == market])
+        path = folder / f"{segment.replace(':', '-')}.parquet"
+        known = pd.read_parquet(path) if path.exists() else seed[seed["segment"] == segment].drop(columns="segment")
+        known = add_late_results(known, df)
+        by_quarter = [g for _, g in known.groupby(known["date"].dt.to_period("Q"))]
+        past = replay(df, known["date"].max().to_period("Q") + 1, quarter - 1, by_quarter)
+        past.to_parquet(path, index=False)
+        train = df[(df["date"] < quarter.start_time) & df["weight"].notna()]
+        test = df[df["date"] >= quarter.start_time]
+        recent = pd.concat([g for _, g in past.groupby(past["date"].dt.to_period("Q"))][-STACK_QUARTERS:])
+        now = predict_rows(quarter_models(segment, quarter, train), test, recent) if len(test) else past.iloc[:0]
+        done = base[segment].shape[2]
+        table = tabulate(pd.concat([past, now]).reset_index(drop=True), track, months)
+        table[:, :, :done] = base[segment]
+        tables[segment], preds[segment] = table, now.reset_index(drop=True)
+    path, _ = learn(tables, months, designs_for(TRIALS[LIVE_TRIAL]))
+    rules = {r["segment"]: dict(zip(("model", "cap", "threshold"), CONFIGS[r["config"]]), learned_by=r["design"])
+             for r in path if r["month"] == str(month) and r["config"] is not None}
+    text = json.dumps(rules, sort_keys=True)
+    version = f"{EXPERIMENT}-{month}-{hashlib.sha256(text.encode()).hexdigest()[:8]}"
+    (folder / f"rules-{month}.json").write_text(json.dumps(dict(version=version, rules=rules), indent=2))
+    return version, rules, preds
+
+
+# ---------------------------------------------------------------- reporting
+
+def report():
+    from .research import HEAD, fmt, metric_row, table
+
+    bets = pd.read_parquet(OUT / "selections.parquet")
+    ceiling = pd.read_csv(OUT / "hindsight.csv")
+    target = C.TARGET_UNITS
+    totals = bets.groupby(["trial", "track", "period"])["pnl"].sum()
+    hits = totals[totals >= target]
+    top = totals.idxmax()
+    verdict = (f"The +{target:.0f}u target was reached in {len(hits)} of {len(totals)} scored half-years." if len(hits) else
+               f"The +{target:.0f}u target was not reached in any half-year by any trial at any price level.")
+    configs = len(CONFIGS) * bets["segment"].nunique()
+    md = [f"# {EXPERIMENT}: self-learning engine", "",
+          f"**{verdict}** The highest was {totals.max():+.2f}u ({top[0]}, {top[1]}, {top[2]}).", "",
+          "All stakes are one unit. Every prediction used only games from before its quarter, and every rule only results "
+          "from before its month.", "",
+          f"- {len(TRIALS)} engine designs, each scored at {len(TRACKS)} price levels, choosing among {configs:,} rules "
+          "per price level. All are shown below.",
+          "- T2 to T4 were designed after seeing T1, and 2026 had already been scored in EXP-003. No period here is an "
+          "independent test. Only future paper results are.",
+          f"- The paper engine uses {LIVE_TRIAL}, chosen after seeing these results, so its past profit is flattering.",
+          "", "## All trials: profit by half-year"]
+    for track, label in TRACKS.items():
+        b = bets[bets["track"] == track]
+        p = b.pivot_table(index="period", columns="trial", values="pnl", aggfunc="sum").reindex(columns=list(TRIALS)).fillna(0)
+        c = ceiling[ceiling["track"] == track].set_index("period")
+        rows = [[h, *(fmt(v, "u") for v in r), fmt(c.loc[h, "best_fixed_rules"], "u"),
+                 fmt(c.loc[h, "best_rules_for_that_half"], "u")] for h, r in zip(p.index, p.to_numpy())]
+        rows.append(["Average", *(fmt(v, "u") for v in p.mean()), fmt(c["best_fixed_rules"].mean(), "u"),
+                     fmt(c["best_rules_for_that_half"].mean(), "u")])
+        md += ["", f"### {label}", "", table(rows, ["", *TRIALS, "Hindsight: best fixed rules", "Hindsight: best rules that half"])]
+    md += ["", "The two hindsight columns pick rules after seeing the results. They cannot be achieved and are not evidence "
+           "of future profit.", "", "## Totals, 2018 to 2026", "",
+           table([metric_row(f"{t} / {k}", x) for (k, t), x in bets.groupby(["track", "trial"])], HEAD)]
+    mine = bets[bets["trial"] == LIVE_TRIAL]
+    for track, label in TRACKS.items():
+        b = mine[mine["track"] == track]
+        late = b[b["date"] >= "2026-01-01"]
+        md += ["", f"## {LIVE_TRIAL} in detail: {label}", "", table([metric_row(h, x) for h, x in b.groupby("period")], HEAD),
+               "", "### By market", "", table([metric_row(s, x) for s, x in b.groupby("segment")], HEAD),
+               "", "### 2026 by month", "", table([metric_row(m, x) for m, x in late.groupby(late["date"].dt.strftime("%Y-%m"))], HEAD)]
+        boots = [(h, B.bootstrap(x)) for h, x in late.groupby("period")]
+        md += ["", "### 2026 uncertainty (resampling whole days)", "",
+               table([[h, fmt(x["low"], "u"), fmt(x["high"], "u"), fmt(x["p_profit"], "p"), fmt(x["p_target"], "p")] for h, x in boots if x],
+                     ["Period", "5th percentile", "95th percentile", "P(profit)", f"P(at least +{target:.0f}u)"])]
+        if len(late):
+            k = B.kelly(late)
+            md += ["", f"Variable stakes in 2026 (quarter Kelly, 2% cap): bankroll 100u to {k['end_bankroll']:.1f}u, staked "
+                   f"{k['staked']:.0f}u, ROI {fmt(k['roi'], 'p')}, maximum drawdown {fmt(k['max_drawdown_pct'], 'p')}, largest "
+                   f"daily exposure {k['max_daily_exposure']:.1f}u. This does not count towards the target."]
+    preds = pd.read_parquet(OUT / "predictions.parquet")
+    preds = preds[(preds["weight"] > 0) & (preds["date"] >= FIRST_MONTH)]
+    rows = []
+    for s, x in preds.groupby("segment"):
+        loss = [-np.log(np.where(x["win"] == 1, x[f"p_{m}"], 1 - x[f"p_{m}"]).clip(1e-4)).mean() for m in MODELS]
+        rows.append([s, *(f"{v:.5f}" for v in loss)])
+    md += ["", "## Prediction error since 2018 (log loss, lower is better)", "", table(rows, ["", *MODELS])]
+    (OUT / "REPORT.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+    print("\n".join(md))

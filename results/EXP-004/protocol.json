@@ -57,6 +57,23 @@
     1.0,
     2.0
   ],
+  "trials": {
+    "T1 reliability": [
+      "reliability"
+    ],
+    "T2 total profit": [
+      "profit"
+    ],
+    "T3 closing price": [
+      "closing"
+    ],
+    "T4 self-chosen": [
+      "reliability",
+      "profit",
+      "closing"
+    ]
+  },
+  "trials_note": "T2 to T4 were designed after seeing the T1 results",
   "stake": "one unit, one selection per event and market",
   "result": "profit per half-year of the path the engine chose itself from earlier results only",
   "target": "at least +250u in every half-year; a single good half-year does not count as reaching it",

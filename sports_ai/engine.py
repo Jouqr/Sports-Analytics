@@ -1,5 +1,4 @@
 """Paper-trading engine: predict, log, notify, settle, report. No betting capability exists."""
-import hashlib
 import json
 import os
 import sqlite3
@@ -7,17 +6,15 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
-import joblib
-import numpy as np
 import pandas as pd
 import requests
 
 from . import backtest as B
 from . import config as C
-from . import data, download, features, models
+from . import data, download, features, learning
 
 LIVE_SPORTS = ("soccer", "nfl")  # sports whose free source publishes upcoming priced fixtures
-TRACK = "single"
+TRACK = "single"  # bet365 for football, the single recorded price for NFL
 MAX_FEED_AGE = timedelta(hours=96)
 HORIZON = timedelta(days=7)
 LEAD = timedelta(minutes=10)
@@ -74,18 +71,6 @@ def lock():
         path.unlink(missing_ok=True)
 
 
-def load_rules():
-    path = C.RESULTS / C.EXPERIMENT / "rules.json"
-    text = path.read_text()
-    version = f"{C.EXPERIMENT}-{hashlib.sha256(text.encode()).hexdigest()[:8]}"
-    rules = {}
-    for key, rule in json.loads(text).items():
-        segment, track = key.split("|")
-        if rule and track == TRACK:
-            rules[segment] = rule
-    return version, rules
-
-
 def feed_problem(sport):
     """Reason the feed is unusable, or None when it is fresh."""
     path = C.RAW / ("fixtures.csv" if sport == "soccer" else "nfl_games.csv")
@@ -99,44 +84,24 @@ def feed_problem(sport):
     return f"feed is {age.total_seconds() / 3600:.0f}h old" if age > MAX_FEED_AGE else None
 
 
-def fitted(sport, market, version, train):
-    """Models refit when the settled history changes, otherwise restored from the checkpoint."""
-    key = f"{version}-{len(train)}-{train['date'].max():%Y%m%d}"
-    path = C.STATE / "models" / f"{sport}-{market}.joblib"
-    if path.exists():
-        saved = joblib.load(path)
-        if saved["key"] == key:
-            return saved["models"]
-    fit = models.fit(train)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump({"key": key, "models": fit}, path)
-    return fit
-
-
-def candidates(df, rule, market, sport, version, moment):
-    seg = df[(df["market"] == market) & df["q_avg"].notna()]
-    train = seg[seg["weight"].notna() & (seg["date"] < pd.Timestamp(moment.date()))]
-    kick = seg["kickoff"]
-    upcoming = seg[seg["weight"].isna() & (kick > moment + LEAD) & (kick < moment + HORIZON)]
-    if len(train) < C.MIN_TRAIN_ROWS or upcoming.empty:
-        return upcoming.iloc[0:0]
-    upcoming = upcoming.reset_index(drop=True)
-    probs = models.predict(fitted(sport, market, version, train), upcoming)
-    picks = B.choose(upcoming, probs[rule["model"]], f"px_{TRACK}", rule["cap"])
+def candidates(pred, rule, moment):
+    kick = pred["kickoff"]
+    upcoming = pred[pred["weight"].isna() & (kick > moment + LEAD) & (kick < moment + HORIZON)]
+    picks = B.choose(upcoming, upcoming[f"p_{rule['model']}"], f"px_{TRACK}", rule["cap"])
     picks = picks[picks["ev"] > rule["threshold"]]
     out = upcoming.loc[picks.index].copy()
     out[["ev", "p", "price"]] = picks[["ev", "p", "price"]]
     return out
 
 
-def predict(con, frames, version, rules, problems):
+def predict(con, preds, version, rules, problems):
     added = 0
     moment = now()
     for segment, rule in rules.items():
         sport, market = segment.split(":")
-        if sport not in frames or problems.get(sport):
+        if problems.get(sport):
             continue
-        for r in candidates(frames[sport], rule, market, sport, version, moment).itertuples():
+        for r in candidates(preds[segment], rule, moment).itertuples():
             cur = con.execute(
                 "INSERT OR IGNORE INTO picks (created_utc, model_version, eid, sport, league, home, away, kickoff_utc,"
                 " market, sel, line, price, prob, ev) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -275,7 +240,6 @@ def run(refresh=True):
         run_id = con.execute("INSERT INTO runs (started_utc, status) VALUES (?, 'running')", (now().isoformat(),)).lastrowid
         con.commit()
         try:
-            version, rules = load_rules()
             problems = {}
             if refresh:
                 for sport, jobs in (("soccer", (lambda: download.soccer(live_only=True), download.fixtures)),
@@ -287,15 +251,13 @@ def run(refresh=True):
                         problems[sport] = f"download failed: {type(exc).__name__}"
             for sport in LIVE_SPORTS:
                 problems.setdefault(sport, feed_problem(sport))
-            needed = {s.split(":")[0] for s in rules} | {
-                r["sport"] for r in con.execute("SELECT DISTINCT sport FROM picks WHERE status='pending'")}
-            frames = {s: features.build(s, include_fixtures=True) for s in LIVE_SPORTS if s in needed}
+            frames = {s: features.build(s, include_fixtures=True) for s in LIVE_SPORTS}
             settled = settle(con, frames)
-            added = predict(con, frames, version, rules, problems)
+            version, rules, preds = learning.live(frames, now().date(), TRACK)
+            added = predict(con, preds, version, rules, problems)
             sent = notify(con)
             text = report(con)
-            active = sorted(s for s in rules if s.split(":")[0] in LIVE_SPORTS)
-            detail = dict(version=version, active_segments=active, added=added, settled=settled, notified=sent,
+            detail = dict(version=version, rules=rules, added=added, settled=settled, notified=sent,
                           problems={k: v for k, v in problems.items() if v})
             con.execute("UPDATE runs SET finished_utc=?, status='ok', detail=? WHERE id=?",
                         (now().isoformat(), json.dumps(detail), run_id))

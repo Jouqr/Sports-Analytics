@@ -134,6 +134,25 @@ def test_paper_grading(args, expected):
         assert win == expected[0]
 
 
+def test_late_results_are_learned_without_changing_predictions():
+    known = pd.DataFrame({"eid": ["a", "b"], "sel": "home", "win": [1.0, np.nan], "weight": [1.0, np.nan],
+                          "q_close": np.nan, "p_market": [0.4, 0.6]}, index=[7, 9])
+    source = pd.DataFrame({"eid": ["b", "a"], "sel": "home", "win": [0.0, 0.0], "weight": 1.0, "q_close": 0.5})
+    got = learning.add_late_results(known, source)
+    assert got["win"].tolist() == [1.0, 0.0] and got["weight"].tolist() == [1.0, 1.0]
+    assert got["p_market"].tolist() == [0.4, 0.6]
+
+
+def test_only_unplayed_games_inside_the_window_become_picks():
+    moment = engine.now()
+    hours = [5, 5, 0, 24 * 9]  # upcoming, already settled, about to start, too far ahead
+    pred = pd.DataFrame({"ek": range(4), "kickoff": [moment + pd.Timedelta(hours=h) for h in hours],
+                         "weight": [np.nan, 1.0, np.nan, np.nan], "p_market": 0.6, "px_single": 2.0})
+    rule = dict(model="market", cap=3.0, threshold=0.05)
+    assert engine.candidates(pred, rule, moment).index.tolist() == [0]
+    assert engine.candidates(pred, dict(rule, threshold=0.25), moment).empty
+
+
 @pytest.fixture
 def state(tmp_path, monkeypatch):
     monkeypatch.setattr(C, "STATE", tmp_path)

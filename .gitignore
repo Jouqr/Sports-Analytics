@@ -5,4 +5,5 @@ __pycache__/
 data/
 state/
 *.parquet
+!results/EXP-004/seed.parquet
 .env
