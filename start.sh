@@ -54,25 +54,25 @@ setup || { echo; echo "The setup did not finish. The reason is shown above."; ex
 
 case "$action" in
     run)
-        "$py" -c "from sports_ai import download; download.soccer()" && "$py" -W ignore -m sports_ai run
-        saved="state/report.txt" ;;
+        saved="state/report.txt"
+        "$py" -c "from sports_ai import download; download.soccer()" && "$py" -W ignore -m sports_ai run ;;
     download)
-        "$py" -W ignore -m sports_ai download
-        saved="data/raw" ;;
+        saved="data/raw"
+        "$py" -W ignore -m sports_ai download ;;
     trial)
+        saved="results/EXP-004/REPORT.md"
         echo "Training football, tennis and NFL in turn. This took about 40 minutes on the PC it was built on."
-        "$py" -c "from sports_ai import download as d; d.soccer(); d.tennis(); d.nfl()" && "$py" -W ignore -m sports_ai trial
-        saved="results/EXP-004/REPORT.md" ;;
+        "$py" -c "from sports_ai import download as d; d.soccer(); d.tennis(); d.nfl()" && "$py" -W ignore -m sports_ai trial ;;
     rescore)
         if [ ! -f results/EXP-004/predictions.parquet ]; then
             echo "This computer has no saved trial yet. Run the full trial (3) first."
             exit 1
         fi
-        "$py" -W ignore -m sports_ai evaluate
-        saved="results/EXP-004/REPORT.md" ;;
+        saved="results/EXP-004/REPORT.md"
+        "$py" -W ignore -m sports_ai evaluate ;;
     test)
-        "$py" -W ignore -m pytest -q
-        saved="" ;;
+        saved=""
+        "$py" -W ignore -m pytest -q ;;
 esac
 code=$?
 
