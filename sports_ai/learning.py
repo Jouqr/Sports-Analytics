@@ -23,7 +23,9 @@ from .models import FEATURES as BASE_FEATURES
 
 EXPERIMENT = "EXP-004"
 OUT = C.RESULTS / EXPERIMENT
-SEGMENTS = {s: C.SEGMENTS[s] for s in ("soccer", "tennis", "nfl")}  # Kaggle sports dropped: prices leaked results
+SEGMENTS = {s: C.SEGMENTS[s] for s in ("soccer", "tennis", "nfl")}
+# NBA, NHL and NCAA are left out: NCAA prices from the shared source leaked results in 2025-26, and the other two
+# could not be checked.
 FEATURES = BASE_FEATURES + ["f_surface"]
 MARKET_FEATURES = ["f_mkt", "f_b365", "f_pin", "f_spread", "f_sign", "f_draw"]
 EXPERTS = ("recalibrated", "logistic", "recent", "boosted", "residual")
@@ -38,15 +40,27 @@ MAX_PRICE_GAP = 1.25  # a price this far above the market average is treated as 
 STACK_QUARTERS = 12
 HALF_LIVES = (12, 36, 1200)  # months; 1200 is effectively no forgetting
 MIN_TS = (0.0, 1.0, 2.0)
-DESIGNS = [(h, t) for h in HALF_LIVES for t in MIN_TS]
-DEFAULT_DESIGN = DESIGNS.index((36, 1.0))
+# What a rule is judged on. Each entry is a trial; the last lets the engine choose between the other three.
+TRIALS = {
+    "T1 reliability": ("reliability",),
+    "T2 total profit": ("profit",),
+    "T3 closing price": ("closing",),
+    "T4 self-chosen": ("reliability", "profit", "closing"),
+}
+
+
+def designs_for(objectives):
+    return [(o, h, t) for o in objectives for h in HALF_LIVES for t in MIN_TS]
+
+
+DESIGNS = designs_for(("reliability",))
 CONFIGS = [(m, c, t) for m in MODELS for c in C.ODDS_CAPS for t in C.EV_THRESHOLDS]
 
 PROTOCOL = dict(
     experiment=EXPERIMENT, segments=SEGMENTS, models=MODELS, tracks=TRACKS, first_prediction=FIRST_QUARTER,
     first_selection=FIRST_MONTH, model_refit="quarterly", rule_update="monthly", odds_caps=C.ODDS_CAPS,
     ev_thresholds=C.EV_THRESHOLDS, min_prior_selections=C.MIN_PRIOR_SELECTIONS, half_lives_months=HALF_LIVES,
-    min_t=MIN_TS, stake="one unit, one selection per event and market",
+    min_t=MIN_TS, trials=TRIALS, trials_note="T2 to T4 were designed after seeing the T1 results", stake="one unit, one selection per event and market",
     result="profit per half-year of the path the engine chose itself from earlier results only",
     target="at least +250u in every half-year; a single good half-year does not count as reaching it",
     already_seen="2026 was scored in EXP-003, so it is not an independent test here. Only future paper results are.",
@@ -145,8 +159,8 @@ def selections(pred, track, model, cap):
 
 
 def tabulate(pred, track, months):
-    """Monthly count, profit and squared profit for every configuration: arrays of shape configs x months."""
-    out = np.zeros((3, len(CONFIGS), len(months)))
+    """Monthly count, profit, squared profit, then the same for closing-line value, each configs x months."""
+    out = np.zeros((6, len(CONFIGS), len(months)))
     pred = pred[pred["weight"].notna()]
     for i in range(0, len(CONFIGS), len(C.EV_THRESHOLDS)):
         model, cap, _ = CONFIGS[i]
@@ -154,39 +168,52 @@ def tabulate(pred, track, months):
         at = months.get_indexer(bets["month"])
         for j, threshold in enumerate(C.EV_THRESHOLDS):
             keep = ((bets["ev"] > threshold) & (at >= 0)).to_numpy()
-            pnl = bets["pnl"].to_numpy()[keep]
-            for k, value in enumerate((np.ones(len(pnl)), pnl, pnl ** 2)):
+            pnl, clv = bets["pnl"].to_numpy()[keep], bets["clv"].to_numpy(float)[keep]
+            known = np.isfinite(clv)
+            clv = np.where(known, clv, 0.0)
+            for k, value in enumerate((np.ones(len(pnl)), pnl, pnl ** 2, known.astype(float), clv, clv ** 2)):
                 out[k, i + j] = np.bincount(at[keep], value, minlength=len(months))
     return out
 
 
 def pick_rule(table, m, design):
     """Configuration to use in month m, from months before m only. None means make no selections."""
-    half_life, min_t = DESIGNS[design]
+    objective, half_life, min_t = design
     w = 0.5 ** (np.arange(m - 1, -1, -1) / half_life)
-    n, profit, sumsq = table[0, :, :m] @ w, table[1, :, :m] @ w, table[2, :, :m] @ w ** 2
-    t = np.where(n >= C.MIN_PRIOR_SELECTIONS, profit / np.sqrt(np.maximum(sumsq, 1e-9)), -np.inf)
-    best = int(np.argmax(t))
-    return best if t[best] > min_t else None
+
+    def total(first):
+        return table[first, :, :m] @ w, table[first + 1, :, :m] @ w, np.sqrt(np.maximum(table[first + 2, :, :m] @ w ** 2, 1e-9))
+
+    n, gain, error = total(0)
+    if objective == "closing":
+        known, value, value_error = total(3)
+        if known.max() >= C.MIN_PRIOR_SELECTIONS:  # otherwise this market has no closing prices to learn from
+            n, gain, error = known, value, value_error
+    allowed = (n >= C.MIN_PRIOR_SELECTIONS) & (gain / error > min_t)
+    if not allowed.any():
+        return None
+    score = gain / error if objective == "reliability" else gain - error
+    return int(np.argmax(np.where(allowed, score, -np.inf)))
 
 
-def pick_design(history):
+def pick_design(history, designs):
     """Learning settings with the best risk-adjusted profit so far. history is designs x elapsed months."""
     if history.shape[1] < 12:
-        return DEFAULT_DESIGN
+        return next(i for i, d in enumerate(designs) if d[1:] == (36, 1.0))
     spread = history.std(axis=1) * np.sqrt(history.shape[1])
     return int(np.argmax(np.where(spread > 0, history.sum(axis=1) / np.maximum(spread, 1e-9), 0.0)))
 
 
-def learn(tables, months):
+def learn(tables, months, designs=DESIGNS):
     """Walk month by month. Returns the self-chosen path and the monthly profit of every fixed design."""
     start = months.get_loc(pd.Period(FIRST_MONTH, "M"))
-    earned = np.zeros((len(DESIGNS), len(months) - start))
+    earned = np.zeros((len(designs), len(months) - start))
     path = []
     for i, m in enumerate(range(start, len(months))):
-        rules = [{s: pick_rule(t, m, d) for s, t in tables.items()} for d in range(len(DESIGNS))]
-        design = pick_design(earned[:, :i])
-        path += [dict(month=str(months[m]), segment=s, design=design, config=c) for s, c in rules[design].items()]
+        rules = [{s: pick_rule(t, m, d) for s, t in tables.items()} for d in designs]
+        design = pick_design(earned[:, :i], designs)
+        path += [dict(month=str(months[m]), segment=s, design="/".join(map(str, designs[design])), config=c)
+                 for s, c in rules[design].items()]
         for d, chosen in enumerate(rules):
             earned[d, i] = sum(tables[s][1, c, m] for s, c in chosen.items() if c is not None)
     return path, earned
@@ -212,6 +239,7 @@ def trial():
 
 
 def evaluate(preds=None):
+    (OUT / "protocol.json").write_text(json.dumps(PROTOCOL, indent=2))
     if preds is None:
         saved = pd.read_parquet(OUT / "predictions.parquet")
         preds = {s: p.reset_index(drop=True) for s, p in saved.groupby("segment")}
@@ -220,17 +248,20 @@ def evaluate(preds=None):
     bets, paths, designs = [], [], []
     for track in TRACKS:
         tables = {s: tabulate(p, track, months) for s, p in preds.items()}
-        path, earned = learn(tables, months)
-        path = pd.DataFrame(path).assign(track=track)
-        paths.append(path)
-        at = pd.DataFrame(earned.T, index=months[-earned.shape[1]:])
-        halves = at.groupby([f"{p.year}H{1 if p.month <= 6 else 2}" for p in at.index]).sum()
-        designs.append(halves.T.assign(track=track, half_life=[d[0] for d in DESIGNS], min_t=[d[1] for d in DESIGNS]))
-        for (segment, c), g in path.dropna(subset=["config"]).groupby(["segment", "config"]):
-            model, cap, threshold = CONFIGS[int(c)]
-            b = selections(preds[segment], track, model, cap)
-            b = b[(b["ev"] > threshold) & b["month"].astype(str).isin(set(g["month"]))]
-            bets.append(b.assign(segment=segment, track=track, model=model, cap=cap, threshold=threshold))
+        for name, objectives in TRIALS.items():
+            options = designs_for(objectives)
+            path, earned = learn(tables, months, options)
+            path = pd.DataFrame(path).assign(track=track, trial=name)
+            paths.append(path)
+            at = pd.DataFrame(earned.T, index=months[-earned.shape[1]:])
+            halves = at.groupby([f"{p.year}H{1 if p.month <= 6 else 2}" for p in at.index]).sum()
+            designs.append(halves.T.assign(track=track, trial=name, design=["/".join(map(str, d)) for d in options]))
+            for (segment, c), g in path.dropna(subset=["config"]).groupby(["segment", "config"]):
+                model, cap, threshold = CONFIGS[int(c)]
+                b = selections(preds[segment], track, model, cap)
+                b = b[(b["ev"] > threshold) & b["month"].astype(str).isin(set(g["month"]))]
+                bets.append(b.assign(segment=segment, track=track, trial=name, model=model, cap=cap, threshold=threshold))
+        print(f"{track} scored", flush=True)
     bets = pd.concat(bets, ignore_index=True)
     bets["period"] = half(bets["date"])
     paths = pd.concat(paths, ignore_index=True)
@@ -238,8 +269,10 @@ def evaluate(preds=None):
     paths = paths.join(names, on="config")
     paths.to_csv(OUT / "learning_log.csv", index=False)
     pd.concat(designs).to_csv(OUT / "designs.csv", index=False)
-    keep = ["track", "segment", "period", "eid", "league", "date", "home", "away", "market", "sel", "line", "price", "p",
+    keep = ["trial", "track", "segment", "period", "eid", "league", "date", "home", "away", "market", "sel", "line", "price", "p",
             "ev", "q_avg", "win", "weight", "pnl", "clv", "model", "cap", "threshold"]
     bets[keep].to_csv(OUT / "selections.csv", index=False)
-    print(bets.pivot_table(index="period", columns="track", values="pnl", aggfunc=["size", "sum"]).round(1).to_string())
-    print(bets.pivot_table(index="period", columns=["track", "segment"], values="pnl", aggfunc="sum").round(0).to_string())
+    for track, b in bets.groupby("track"):
+        print(f"\n{track}")
+        print(b.pivot_table(index="period", columns="trial", values="pnl", aggfunc=["size", "sum"]).round(1).to_string())
+    print(bets.groupby(["track", "trial"])["pnl"].agg(["size", "sum", "mean"]).round(4).to_string())

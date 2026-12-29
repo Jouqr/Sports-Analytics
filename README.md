@@ -10,12 +10,8 @@ The +250u target was not reached on the 2026 holdout. At a single bookmaker's pr
 
 ## Setup
 
-macOS:
-
-```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-```
+macOS (Python 3.11 or newer): double-click `run.command` or `download.command`. The first run installs the packages
+into `.venv-mac`. If macOS blocks the file, run `bash run.command` in Terminal from this folder.
 
 Windows:
 
@@ -23,6 +19,8 @@ Windows:
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
+
+Then double-click `run.bat` or `download.bat`.
 
 This project is isolated. It does not read or write `~/sports-analytics` or its databases.
 
